@@ -40,7 +40,8 @@
   #dialogo { font-size:16px; line-height:1.4; max-height:34vh; overflow:auto; }
   #dialogo p { margin:0 0 8px; } #dialogo .yo { color:var(--tenue); }
   #bolsillo { position:fixed; inset:0; background:#000; display:none; align-items:flex-end; justify-content:center; z-index:9; touch-action:none; }
-  #bolsillo span { color:#2e2e2e; font-size:13px; padding:26px; text-align:center; }
+  #bolsillo span { color:#3a3a3a; font-size:17px; line-height:1.5; padding:26px 26px 60px; text-align:center; transition:color .6s; }
+  #bolsillo.claro span { color:#e8e8e8; }
   #bolsillo.visto { display:flex; }
 </style>
 </head>
@@ -69,7 +70,7 @@
     <div id="dialogo"></div>
   </div>
 </main>
-<div id="bolsillo"><span>Modo bolsillo: la pantalla sigue encendida en negro.<br>Toca dos veces seguidas para salir.</span></div>
+<div id="bolsillo"><span>Modo bolsillo: la pantalla sigue encendida en negro.<br><b>Para salir, toca la pantalla dos veces seguidas.</b></span></div>
 <div id="audio" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.21.0/dist/livekit-client.umd.min.js"
@@ -220,8 +221,14 @@
   $('micros').addEventListener('change', async e => { try { await room.switchActiveDevice('audioinput', e.target.value); await elegirMicro(); medir(); } catch (err) {} });
 
   // Modo bolsillo: pantalla en negro que no se apaga y no responde a roces.
+  // El aviso de cómo salir se ve claro unos segundos al entrar y cada vez que se toca la pantalla; luego se atenúa.
+  let apagarAviso = null;
+  function avisoClaro() {
+    $('bolsillo').classList.add('claro');
+    clearTimeout(apagarAviso); apagarAviso = setTimeout(() => $('bolsillo').classList.remove('claro'), 6000);
+  }
   async function entrarBolsillo() {
-    $('bolsillo').classList.add('visto');
+    $('bolsillo').classList.add('visto'); avisoClaro();
     try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     avisar({ bolsillo: 'si' });
   }
@@ -233,7 +240,7 @@
   bolsilloBtn.addEventListener('click', entrarBolsillo);
   $('bolsillo').addEventListener('pointerdown', e => {
     e.preventDefault();
-    const t = Date.now(); if (t - ultimoToque < 450) salirBolsillo(); ultimoToque = t;
+    const t = Date.now(); if (t - ultimoToque < 600) salirBolsillo(); else avisoClaro(); ultimoToque = t;
   });
   document.addEventListener('visibilitychange', async () => {
     avisar({ pantalla: document.visibilityState });
