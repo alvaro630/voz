@@ -182,8 +182,11 @@
     room.on(LK.RoomEvent.Reconnecting, () => estado('Reconectando…', '', 'Se ha cortado la red un momento.'));
     room.on(LK.RoomEvent.Reconnected, () => estado('Te escucho', 'ok'));
     room.on(LK.RoomEvent.MediaDevicesChanged, () => elegirMicro().catch(() => {}));
-    room.on(LK.RoomEvent.Disconnected, () => {
+    room.on(LK.RoomEvent.Disconnected, motivo => {
       clearInterval(medidor); $('nivel').firstElementChild.style.width = '0';
+      // Si la conversación la cierra el sistema (al decir «cuelga» o por inactividad), no se vuelve a entrar sola.
+      const R = LK.DisconnectReason || {};
+      if (motivo === R.ROOM_DELETED || motivo === R.PARTICIPANT_REMOVED || motivo === R.ROOM_CLOSED) quiereEstar = false;
       if (quiereEstar && reintentos < 5) { reintentos++; estado('Reconectando…'); setTimeout(() => quiereEstar && conectar().catch(fallo), 1800); }
       else colgado('Conversación terminada', 'Pulsa Hablar para empezar otra.');
     });
