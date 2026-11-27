@@ -39,10 +39,21 @@
   textarea { resize:none; margin:0 0 10px; word-break:break-all; }
   #dialogo { font-size:16px; line-height:1.4; max-height:34vh; overflow:auto; }
   #dialogo p { margin:0 0 8px; } #dialogo .yo { color:var(--tenue); }
-  #bolsillo { position:fixed; inset:0; background:#000; display:none; align-items:flex-end; justify-content:center; z-index:9; touch-action:none; }
-  #bolsillo span { color:#3a3a3a; font-size:17px; line-height:1.5; padding:26px 26px 60px; text-align:center; transition:color .6s; }
-  #bolsillo.claro span { color:#e8e8e8; }
+  .nota { color:var(--tenue); font-size:15px; line-height:1.45; }
+  #ayuda p { margin:0 0 12px; font-size:15px; line-height:1.45; color:var(--tenue); }
+  #ayuda p:last-child { margin:0; }
+  #ayuda b { display:block; color:var(--texto); font-size:16px; font-weight:600; }
+  #bolsillo { position:fixed; inset:0; background:#000; display:none; flex-direction:column; align-items:center; justify-content:flex-end;
+    gap:22px; padding:26px 26px calc(54px + env(safe-area-inset-bottom)); z-index:9; touch-action:none; user-select:none; -webkit-user-select:none; }
   #bolsillo.visto { display:flex; }
+  #bolsillo span { color:#5a5a5a; font-size:17px; line-height:1.5; text-align:center; transition:color .6s; }
+  #bolsillo.claro span { color:#e8e8e8; }
+  #salirBolsillo { position:relative; overflow:hidden; background:#000; color:#8a8a8a; border:2px solid #4a4a4a; padding:26px 20px; font-size:21px;
+    transition:color .6s, border-color .6s; touch-action:none; }
+  #bolsillo.claro #salirBolsillo { color:#fff; border-color:var(--verde); }
+  #salirBolsillo i { position:absolute; left:0; top:0; bottom:0; width:0; background:rgba(0,255,157,.35); }
+  #salirBolsillo.pulsando i { width:100%; transition:width .7s linear; }
+  #salirBolsillo em { position:relative; font-style:normal; }
 </style>
 </head>
 <body>
@@ -56,21 +67,32 @@
     <button id="pegarBtn" class="segundo">Pegar y guardar</button>
   </div>
   <button id="hablar" disabled>Hablar</button>
-  <div class="fila">
-    <button id="bolsilloBtn" class="segundo" disabled>Modo bolsillo</button>
-  </div>
-  <div class="caja">
+  <button id="bolsilloBtn" class="segundo" hidden>Modo bolsillo (pantalla en negro)</button>
+  <button id="instalar" class="segundo" hidden>Poner el icono «Gafas» en este móvil</button>
+  <div id="instalarAyuda" class="nota" hidden>Para tener el icono «Gafas» en el móvil: toca los tres puntos de arriba a la derecha y elige «Añadir a pantalla de inicio».</div>
+  <div id="cajaMicro" class="caja" hidden>
     <h2>Micrófono</h2>
     <div id="nivel"><i></i></div>
     <div id="micro">Sin abrir</div>
     <select id="micros" hidden></select>
   </div>
-  <div class="caja">
+  <div id="cajaDialogo" class="caja" hidden>
     <h2>Conversación</h2>
     <div id="dialogo"></div>
   </div>
+  <div id="ayuda" class="caja">
+    <h2>Qué puedes decir</h2>
+    <p><b>«¿Cómo va lo de…?»</b>Te contesta al momento con lo que hay en tu memoria. Si tiene que mirar más, tarda un minuto y te lo dice ella sola.</p>
+    <p><b>«Abre un hilo: …»</b>Te repite el encargo y espera tu «sí». El trabajo se hace en el Mac. Después pregunta «¿cómo va el hilo de…?».</p>
+    <p><b>«Lola, mándame por correo…»</b>Para todo lo que acabe en un correo o en un documento. Lola te contesta por correo.</p>
+    <p><b>«Recuerda que…»</b>Lo guarda en tu memoria.</p>
+    <p><b>«Adiós» o «cuelga»</b>Cierra la conversación. Queda guardada en tu sistema.</p>
+  </div>
 </main>
-<div id="bolsillo"><span>Modo bolsillo: la pantalla sigue encendida en negro.<br><b>Para salir, toca la pantalla dos veces seguidas.</b></span></div>
+<div id="bolsillo">
+  <span><b>Modo bolsillo.</b> La conversación sigue; la pantalla está en negro para que no se toque nada.</span>
+  <button id="salirBolsillo"><i></i><em>Mantén pulsado para salir</em></button>
+</div>
 <div id="audio" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.21.0/dist/livekit-client.umd.min.js"
@@ -80,9 +102,25 @@
   const $ = id => document.getElementById(id);
   const estadoEl = $('estado'), detalleEl = $('detalle'), hablarBtn = $('hablar'), bolsilloBtn = $('bolsilloBtn');
   const LK = window.LivekitClient;
-  let room = null, quiereEstar = false, wakeLock = null, medidor = null, reintentos = 0, ultimoToque = 0;
+  let room = null, quiereEstar = false, wakeLock = null, medidor = null, reintentos = 0, ultimoToque = 0, finAvisado = false, trabajo = '';
 
   const estado = (texto, clase = '', detalle = '') => { estadoEl.textContent = texto; estadoEl.className = clase; detalleEl.textContent = detalle; };
+
+  // Icono en el móvil: si el navegador deja instalar la página, se ofrece con un botón; si no, se explica el menú.
+  let ofertaIcono = null;
+  const yaInstalada = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  try { 'serviceWorker' in navigator && navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault(); ofertaIcono = e;
+    if (!yaInstalada) { $('instalar').hidden = false; $('instalarAyuda').hidden = true; }
+  });
+  $('instalar').addEventListener('click', async () => {
+    if (!ofertaIcono) return;
+    ofertaIcono.prompt(); try { await ofertaIcono.userChoice; } catch (e) {}
+    ofertaIcono = null; $('instalar').hidden = true;
+  });
+  window.addEventListener('appinstalled', () => { $('instalar').hidden = true; $('instalarAyuda').hidden = true; });
+  if (!yaInstalada) setTimeout(() => { if (!ofertaIcono) $('instalarAyuda').hidden = false; }, 4000);
 
   // El pase llega tras la almohadilla del enlace; se guarda en este móvil y se quita de la barra de direcciones.
   // Vale el enlace entero o solo lo que va tras la almohadilla. Devuelve true si se ha guardado.
@@ -124,6 +162,7 @@
     p.textContent = (quien === 'yo' ? 'Tú: ' : '') + texto;
     while (caja.children.length > 30) caja.removeChild(caja.firstChild);
     caja.scrollTop = caja.scrollHeight;
+    $('cajaDialogo').hidden = false;
   };
 
   const avisar = attrs => { try { room && room.state === 'connected' && room.localParticipant.setAttributes(attrs).catch(() => {}); } catch (e) {} };
@@ -167,16 +206,21 @@
 
   const nombresEstado = { listening: ['Te escucho', 'ok'], thinking: ['Pensando…', ''], speaking: ['Hablando…', 'ok'], initializing: ['Entrando…', ''] };
 
+  const textoTrabajo = () => trabajo === 'consulta' ? 'Está mirando en tu sistema. Te lo dice ella sola en cuanto termine, en un minuto como mucho.' : '';
+
   async function conectar() {
     estado('Conectando…');
+    finAvisado = false; trabajo = '';
     hablarBtn.textContent = 'Colgar'; hablarBtn.classList.add('activo');
     room = new LK.Room({ adaptiveStream: false, dynacast: false, disconnectOnPageLeave: false,
       audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     room.on(LK.RoomEvent.TrackSubscribed, track => { if (track.kind === 'audio') $('audio').appendChild(track.attach()); });
     room.on(LK.RoomEvent.TrackUnsubscribed, track => track.detach().forEach(el => el.remove()));
     room.on(LK.RoomEvent.ParticipantAttributesChanged, (cambios, p) => {
-      if (p.isLocal || !cambios['lk.agent.state']) return;
-      const n = nombresEstado[cambios['lk.agent.state']]; if (n) estado(n[0], n[1]);
+      if (p.isLocal) return;
+      if (cambios.gafas_fin) finAvisado = true;  // la voz avisa de que cierra ella: no hay que volver a entrar
+      if ('gafas_trabajo' in cambios) { trabajo = cambios.gafas_trabajo; detalleEl.textContent = textoTrabajo(); }
+      const n = nombresEstado[cambios['lk.agent.state']]; if (n) estado(n[0], n[1], textoTrabajo());
     });
     room.on(LK.RoomEvent.ParticipantConnected, () => estado('Entrando…'));
     room.on(LK.RoomEvent.Reconnecting, () => estado('Reconectando…', '', 'Se ha cortado la red un momento.'));
@@ -184,11 +228,15 @@
     room.on(LK.RoomEvent.MediaDevicesChanged, () => elegirMicro().catch(() => {}));
     room.on(LK.RoomEvent.Disconnected, motivo => {
       clearInterval(medidor); $('nivel').firstElementChild.style.width = '0';
-      // Si la conversación la cierra el sistema (al decir «cuelga» o por inactividad), no se vuelve a entrar sola.
+      // Solo se vuelve a entrar sola si lo que ha pasado es un corte de red, y dos veces como mucho.
+      // Si la conversación la cierra la voz («adiós», «cuelga», inactividad) o el botón, se queda cerrada.
       const R = LK.DisconnectReason || {};
-      if (motivo === R.ROOM_DELETED || motivo === R.PARTICIPANT_REMOVED || motivo === R.ROOM_CLOSED) quiereEstar = false;
-      if (quiereEstar && reintentos < 5) { reintentos++; estado('Reconectando…'); setTimeout(() => quiereEstar && conectar().catch(fallo), 1800); }
-      else colgado('Conversación terminada', 'Pulsa Hablar para empezar otra.');
+      const cortes = [R.UNKNOWN_REASON, R.SIGNAL_CLOSE, R.STATE_MISMATCH, R.MIGRATION, R.SERVER_SHUTDOWN, R.CONNECTION_TIMEOUT, R.MEDIA_FAILURE].filter(x => x !== undefined);
+      const corteDeRed = !finAvisado && (motivo === undefined || cortes.includes(motivo));
+      window.__ultimoCierre = { motivo, finAvisado, quiereEstar, corteDeRed };
+      if (quiereEstar && corteDeRed && reintentos < 2) { reintentos++; estado('Reconectando…', '', 'Se ha cortado la red.'); setTimeout(() => quiereEstar && conectar().catch(fallo), 1800); }
+      else if (quiereEstar && corteDeRed) { quiereEstar = false; colgado('Se ha cortado la conexión', 'Pulsa Hablar para volver a entrar.', true); }
+      else { quiereEstar = false; colgado('Conversación terminada', 'Queda guardada en tu sistema. Pulsa Hablar para empezar otra.'); }
     });
     room.registerTextStreamHandler('lk.transcription', async (lector, quien) => {
       const info = lector.info || {}, attrs = info.attributes || {};
@@ -203,8 +251,7 @@
     window.__enviar = t => room.localParticipant.sendText(t, { topic: 'lk.chat' });
     try { if (!soloTexto) await room.localParticipant.setMicrophoneEnabled(true); }
     catch (e) { quiereEstar = false; await room.disconnect(); colgado('Sin permiso de micrófono', 'Dale permiso de micrófono a esta página en el navegador y vuelve a pulsar Hablar.', true); return; }
-    reintentos = 0;
-    bolsilloBtn.disabled = false;
+    bolsilloBtn.hidden = false; $('cajaMicro').hidden = soloTexto;
     estado('Entrando…', '', 'En unos segundos oirás «Te escucho».');
     await elegirMicro().catch(() => {});
     medir();
@@ -212,7 +259,7 @@
   }
 
   function colgado(titulo, detalle, mal) {
-    hablarBtn.textContent = 'Hablar'; hablarBtn.classList.remove('activo'); bolsilloBtn.disabled = true;
+    hablarBtn.textContent = 'Hablar'; hablarBtn.classList.remove('activo'); bolsilloBtn.hidden = true; $('cajaMicro').hidden = true;
     estado(titulo, mal ? 'mal' : '', detalle); salirBolsillo();
   }
   const fallo = e => { quiereEstar = false; colgado('No he podido conectar', String(e && e.message || e).slice(0, 140), true); };
@@ -241,9 +288,34 @@
     avisar({ bolsillo: 'no' });
   }
   bolsilloBtn.addEventListener('click', entrarBolsillo);
+  // Se sale con el botón de abajo, manteniéndolo pulsado un instante (un roce en el bolsillo no basta),
+  // o tocando la pantalla dos veces seguidas.
+  const salirBtn = $('salirBolsillo'), salirTxt = salirBtn.querySelector('em');
+  let pulsacion = null, listoParaSalir = false;
+  const textoSalir = 'Mantén pulsado para salir';
+  // Al completar la pulsación se sale cuando levanta el dedo, para que ese toque no caiga en un botón de debajo.
+  const terminarSalida = () => { listoParaSalir = false; salirBtn.classList.remove('pulsando'); salirTxt.textContent = textoSalir; salirBolsillo(); };
+  const soltar = () => {
+    if (listoParaSalir) { terminarSalida(); return; }
+    if (!pulsacion) return;
+    clearTimeout(pulsacion); pulsacion = null; salirBtn.classList.remove('pulsando');
+    salirTxt.textContent = 'No lo sueltes: mantén pulsado';
+    setTimeout(() => { if (!pulsacion && !listoParaSalir) salirTxt.textContent = textoSalir; }, 2500);
+  };
+  salirBtn.addEventListener('pointerdown', e => {
+    e.preventDefault(); e.stopPropagation(); avisoClaro();
+    salirBtn.classList.add('pulsando');
+    clearTimeout(pulsacion);
+    pulsacion = setTimeout(() => {
+      pulsacion = null; listoParaSalir = true; salirTxt.textContent = 'Ya puedes soltar';
+      setTimeout(() => listoParaSalir && terminarSalida(), 1500);
+    }, 700);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => salirBtn.addEventListener(ev, soltar));
+  salirBtn.addEventListener('contextmenu', e => e.preventDefault());
   $('bolsillo').addEventListener('pointerdown', e => {
     e.preventDefault();
-    const t = Date.now(); if (t - ultimoToque < 600) salirBolsillo(); else avisoClaro(); ultimoToque = t;
+    const t = Date.now(); if (t - ultimoToque < 600) setTimeout(salirBolsillo, 350); else avisoClaro(); ultimoToque = t;
   });
   document.addEventListener('visibilitychange', async () => {
     avisar({ pantalla: document.visibilityState });
