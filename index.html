@@ -35,7 +35,8 @@
   #nivel { height:10px; background:#161616; border-radius:6px; overflow:hidden; }
   #nivel i { display:block; height:100%; width:0; background:var(--verde); transition:width .08s linear; }
   #micro { margin-top:10px; font-size:15px; }
-  select { width:100%; margin-top:8px; padding:10px; border-radius:10px; background:#161616; color:var(--texto); border:1px solid #3a3a3a; font:inherit; font-size:15px; }
+  select, textarea { width:100%; margin-top:8px; padding:10px; border-radius:10px; background:#161616; color:var(--texto); border:1px solid #3a3a3a; font:inherit; font-size:15px; }
+  textarea { resize:none; margin:0 0 10px; word-break:break-all; }
   #dialogo { font-size:16px; line-height:1.4; max-height:34vh; overflow:auto; }
   #dialogo p { margin:0 0 8px; } #dialogo .yo { color:var(--tenue); }
   #bolsillo { position:fixed; inset:0; background:#000; display:none; align-items:flex-end; justify-content:center; z-index:9; touch-action:none; }
@@ -48,6 +49,11 @@
   <h1>Gafas · voz</h1>
   <div id="estado">Preparando…</div>
   <div id="detalle"></div>
+  <div id="pegar" class="caja" hidden>
+    <h2>Pase</h2>
+    <textarea id="paseTxt" rows="3" placeholder="Pega aquí el pase" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+    <button id="pegarBtn" class="segundo">Pegar y guardar</button>
+  </div>
   <button id="hablar" disabled>Hablar</button>
   <div class="fila">
     <button id="bolsilloBtn" class="segundo" disabled>Modo bolsillo</button>
@@ -78,18 +84,35 @@
   const estado = (texto, clase = '', detalle = '') => { estadoEl.textContent = texto; estadoEl.className = clase; detalleEl.textContent = detalle; };
 
   // El pase llega tras la almohadilla del enlace; se guarda en este móvil y se quita de la barra de direcciones.
-  const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get('t') && h.get('u')) {
-    localStorage.setItem('voz_u', h.get('u')); localStorage.setItem('voz_t', h.get('t'));
-    history.replaceState(null, '', location.pathname + location.search);
-  }
+  // Vale el enlace entero o solo lo que va tras la almohadilla. Devuelve true si se ha guardado.
+  const guardarPase = texto => {
+    const limpio = String(texto || '').replace(/\s+/g, '');
+    const p = new URLSearchParams(limpio.slice(limpio.lastIndexOf('#') + 1));
+    const u = p.get('u') || '', t = p.get('t') || '';
+    if (!/^wss:\/\//.test(u) || t.split('.').length !== 3) return false;
+    localStorage.setItem('voz_u', u); localStorage.setItem('voz_t', t);
+    return true;
+  };
+  if (guardarPase(location.hash)) history.replaceState(null, '', location.pathname + location.search);
   const url = localStorage.getItem('voz_u'), pase = localStorage.getItem('voz_t');
 
   const caducidad = () => { try { return JSON.parse(atob(pase.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000; } catch (e) { return 0; } };
 
+  // Si el enlace llega sin el pase (hay aplicaciones que lo recortan), se pega a mano una sola vez.
+  const pedirPase = (titulo, detalle) => {
+    estado(titulo, 'mal', detalle);
+    $('pegar').hidden = false;
+    $('pegarBtn').addEventListener('click', async () => {
+      let texto = $('paseTxt').value;
+      if (!texto.trim()) { try { texto = await navigator.clipboard.readText(); } catch (e) { texto = ''; } }
+      if (guardarPase(texto)) { location.reload(); return; }
+      estado('Ese texto no es el pase', 'mal', 'Mantén el dedo en el recuadro, elige «Pegar» y pulsa otra vez el botón.');
+    });
+  };
+
   if (!LK) { estado('No se ha podido cargar la página', 'mal', 'Comprueba la conexión y vuelve a abrirla.'); return; }
-  if (!url || !pase) { estado('Falta el pase', 'mal', 'Abre el enlace completo que te dio el sistema: esta dirección sola no basta.'); return; }
-  if (caducidad() && caducidad() < Date.now()) { estado('El pase ha caducado', 'mal', 'Pide un enlace nuevo en cualquier hilo del Mac.'); return; }
+  if (!url || !pase) { pedirPase('Falta el pase', 'Copia el pase que te dio el sistema y pulsa «Pegar y guardar». Solo hace falta una vez.'); return; }
+  if (caducidad() && caducidad() < Date.now()) { pedirPase('El pase ha caducado', 'Pide uno nuevo en cualquier hilo del Mac, cópialo y pulsa «Pegar y guardar».'); return; }
   estado('Listo', '', 'Ponte las gafas y pulsa Hablar.');
   hablarBtn.disabled = false;
 
