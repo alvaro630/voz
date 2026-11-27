@@ -40,6 +40,8 @@
   #dialogo { font-size:16px; line-height:1.4; max-height:34vh; overflow:auto; }
   #dialogo p { margin:0 0 8px; } #dialogo .yo { color:var(--tenue); }
   .nota { color:var(--tenue); font-size:15px; line-height:1.45; }
+  #oir { background:var(--rojo); color:#2a0606; }
+  #micro.mal { color:var(--rojo); font-weight:600; }
   #ayuda p { margin:0 0 12px; font-size:15px; line-height:1.45; color:var(--tenue); }
   #ayuda p:last-child { margin:0; }
   #ayuda b { display:block; color:var(--texto); font-size:16px; font-weight:600; }
@@ -67,7 +69,9 @@
     <button id="pegarBtn" class="segundo">Pegar y guardar</button>
   </div>
   <button id="hablar" disabled>Hablar</button>
+  <button id="oir" hidden>No se oye. Toca aquí para oír</button>
   <button id="bolsilloBtn" class="segundo" hidden>Modo bolsillo (pantalla en negro)</button>
+  <div id="bolsilloNota" class="nota" hidden>Para guardar el móvil, usa «Modo bolsillo» en vez de bloquear la pantalla: con la pantalla bloqueada el sonido se puede cortar.</div>
   <button id="instalar" class="segundo" hidden>Poner el icono «Gafas» en este móvil</button>
   <div id="instalarAyuda" class="nota" hidden>Para tener el icono «Gafas» en el móvil: toca los tres puntos de arriba a la derecha y elige «Añadir a pantalla de inicio».</div>
   <div id="cajaMicro" class="caja" hidden>
@@ -183,7 +187,8 @@
     const activo = lista.find(d => d.label === actual);
     if (activo) sel.value = activo.deviceId;
     const esGafas = /bluetooth|rb meta|ray-?ban/i.test(actual);
-    $('micro').textContent = (esGafas ? 'Gafas: ' : 'Micrófono: ') + (actual || 'desconocido') + (esGafas ? '' : ' (no parece el de las gafas)');
+    $('micro').textContent = esGafas ? 'Gafas: ' + actual : 'Las gafas no están conectadas al móvil. Ahora mismo hablas por el micrófono del teléfono (' + (actual || 'desconocido') + ').';
+    $('micro').className = esGafas || soloTexto ? '' : 'mal';
     avisar({ mic: actual || 'desconocido', mic_gafas: String(esGafas), micros: lista.map(d => d.label).join(' | ').slice(0, 300) });
   }
 
@@ -204,6 +209,29 @@
     } catch (e) {}
   }
 
+  // Sonido: si el móvil pausa la voz (pantalla bloqueada, otra aplicación que suena), se reanuda sola;
+  // si el navegador exige un toque, aparece un botón rojo.
+  const soloTexto = new URLSearchParams(location.search).get('prueba') === 'texto';
+  let sinSonido = 0, vigia = null, ultimoSonar = 0;
+  const altavoces = () => Array.from($('audio').querySelectorAll('audio'));
+  // Como mucho un intento cada segundo y medio (salvo que lo pida su dedo), para no pelearse con el móvil.
+  const sonar = forzar => {
+    const t = Date.now(); if (!forzar && t - ultimoSonar < 1500) return; ultimoSonar = t;
+    try { if (room && room.canPlaybackAudio === false) room.startAudio().catch(() => {}); } catch (e) {}
+    altavoces().forEach(el => { if (el.paused) el.play().catch(() => {}); });
+  };
+  function vigilarSonido() {
+    if (!room || room.state !== 'connected') return;
+    const parado = room.canPlaybackAudio === false || altavoces().some(el => el.paused);
+    if (parado) sonar();
+    window.__sonido = { parado, sinSonido, altavoces: altavoces().map(el => el.paused), puede: room.canPlaybackAudio };
+    const antes = sinSonido >= 2;
+    sinSonido = parado ? sinSonido + 1 : 0;
+    const ahora = sinSonido >= 2;  // dos comprobaciones seguidas sin sonar: hace falta su dedo
+    if (antes !== ahora) { $('oir').hidden = !ahora; avisar({ sonido: ahora ? 'parado' : 'ok' }); }
+  }
+  $('oir').addEventListener('click', () => { sonar(true); sinSonido = 0; $('oir').hidden = true; avisar({ sonido: 'toque' }); });
+
   const nombresEstado = { listening: ['Te escucho', 'ok'], thinking: ['Pensando…', ''], speaking: ['Hablando…', 'ok'], initializing: ['Entrando…', ''] };
 
   const textoTrabajo = () => trabajo === 'consulta' ? 'Está mirando en tu sistema. Te lo dice ella sola en cuanto termine, en un minuto como mucho.' : '';
@@ -214,7 +242,11 @@
     hablarBtn.textContent = 'Colgar'; hablarBtn.classList.add('activo');
     room = new LK.Room({ adaptiveStream: false, dynacast: false, disconnectOnPageLeave: false,
       audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    room.on(LK.RoomEvent.TrackSubscribed, track => { if (track.kind === 'audio') $('audio').appendChild(track.attach()); });
+    room.on(LK.RoomEvent.TrackSubscribed, track => {
+      if (track.kind !== 'audio') return;
+      const el = track.attach(); el.addEventListener('pause', () => setTimeout(() => sonar(), 400)); $('audio').appendChild(el);
+    });
+    room.on(LK.RoomEvent.AudioPlaybackStatusChanged, () => vigilarSonido());
     room.on(LK.RoomEvent.TrackUnsubscribed, track => track.detach().forEach(el => el.remove()));
     room.on(LK.RoomEvent.ParticipantAttributesChanged, (cambios, p) => {
       if (p.isLocal) return;
@@ -247,19 +279,20 @@
     await room.connect(url, pase);
     await room.startAudio();
     // ?prueba=texto: sin micrófono, para comprobar la página desde un ordenador (window.__enviar('hola')).
-    const soloTexto = new URLSearchParams(location.search).get('prueba') === 'texto';
     window.__enviar = t => room.localParticipant.sendText(t, { topic: 'lk.chat' });
     try { if (!soloTexto) await room.localParticipant.setMicrophoneEnabled(true); }
     catch (e) { quiereEstar = false; await room.disconnect(); colgado('Sin permiso de micrófono', 'Dale permiso de micrófono a esta página en el navegador y vuelve a pulsar Hablar.', true); return; }
-    bolsilloBtn.hidden = false; $('cajaMicro').hidden = soloTexto;
+    bolsilloBtn.hidden = false; $('bolsilloNota').hidden = false; $('cajaMicro').hidden = soloTexto;
+    sinSonido = 0; clearInterval(vigia); vigia = setInterval(vigilarSonido, 2000);
     estado('Entrando…', '', 'En unos segundos oirás «Te escucho».');
     await elegirMicro().catch(() => {});
     medir();
-    avisar({ pantalla: document.visibilityState, navegador: navigator.userAgent.slice(0, 160) });
+    avisar({ pantalla: document.visibilityState, entrada: yaInstalada ? 'icono' : 'navegador', navegador: navigator.userAgent.slice(0, 160) });
   }
 
   function colgado(titulo, detalle, mal) {
-    hablarBtn.textContent = 'Hablar'; hablarBtn.classList.remove('activo'); bolsilloBtn.hidden = true; $('cajaMicro').hidden = true;
+    hablarBtn.textContent = 'Hablar'; hablarBtn.classList.remove('activo'); bolsilloBtn.hidden = true; $('bolsilloNota').hidden = true; $('cajaMicro').hidden = true;
+    clearInterval(vigia); $('oir').hidden = true;
     estado(titulo, mal ? 'mal' : '', detalle); salirBolsillo();
   }
   const fallo = e => { quiereEstar = false; colgado('No he podido conectar', String(e && e.message || e).slice(0, 140), true); };
@@ -319,6 +352,7 @@
   });
   document.addEventListener('visibilitychange', async () => {
     avisar({ pantalla: document.visibilityState });
+    if (document.visibilityState === 'visible') { sonar(true); setTimeout(vigilarSonido, 800); }
     if (document.visibilityState === 'visible' && $('bolsillo').classList.contains('visto')) {
       try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
     }
