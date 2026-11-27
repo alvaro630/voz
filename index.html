@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#202020">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Gafas</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Gafas">
+<style>
+  :root { --verde:#00FF9D; --fondo:#202020; --gris:#2c2c2c; --texto:#f2f2f2; --tenue:#9a9a9a; --rojo:#ff6b6b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--fondo); color:var(--texto);
+    font-family:Montserrat,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:520px; margin:0 auto; padding:22px 18px calc(24px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:16px; min-height:100%; }
+  h1 { font-size:15px; letter-spacing:.14em; text-transform:uppercase; color:var(--tenue); margin:0; font-weight:600; }
+  #estado { font-size:30px; font-weight:700; line-height:1.15; min-height:70px; }
+  #estado.ok { color:var(--verde); } #estado.mal { color:var(--rojo); }
+  #detalle { color:var(--tenue); font-size:15px; min-height:20px; }
+  button { font:inherit; border:0; border-radius:18px; padding:20px; font-size:20px; font-weight:700; width:100%; cursor:pointer; }
+  #hablar { background:var(--verde); color:#06281a; padding:34px 20px; font-size:26px; }
+  #hablar.activo { background:var(--gris); color:var(--texto); }
+  .segundo { background:var(--gris); color:var(--texto); }
+  button:disabled { opacity:.45; }
+  .fila { display:flex; gap:10px; }
+  .caja { background:var(--gris); border-radius:16px; padding:14px; }
+  .caja h2 { margin:0 0 8px; font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--tenue); font-weight:600; }
+  #nivel { height:10px; background:#161616; border-radius:6px; overflow:hidden; }
+  #nivel i { display:block; height:100%; width:0; background:var(--verde); transition:width .08s linear; }
+  #micro { margin-top:10px; font-size:15px; }
+  select { width:100%; margin-top:8px; padding:10px; border-radius:10px; background:#161616; color:var(--texto); border:1px solid #3a3a3a; font:inherit; font-size:15px; }
+  #dialogo { font-size:16px; line-height:1.4; max-height:34vh; overflow:auto; }
+  #dialogo p { margin:0 0 8px; } #dialogo .yo { color:var(--tenue); }
+  #bolsillo { position:fixed; inset:0; background:#000; display:none; align-items:flex-end; justify-content:center; z-index:9; touch-action:none; }
+  #bolsillo span { color:#2e2e2e; font-size:13px; padding:26px; text-align:center; }
+  #bolsillo.visto { display:flex; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Gafas · voz</h1>
+  <div id="estado">Preparando…</div>
+  <div id="detalle"></div>
+  <button id="hablar" disabled>Hablar</button>
+  <div class="fila">
+    <button id="bolsilloBtn" class="segundo" disabled>Modo bolsillo</button>
+  </div>
+  <div class="caja">
+    <h2>Micrófono</h2>
+    <div id="nivel"><i></i></div>
+    <div id="micro">Sin abrir</div>
+    <select id="micros" hidden></select>
+  </div>
+  <div class="caja">
+    <h2>Conversación</h2>
+    <div id="dialogo"></div>
+  </div>
+</main>
+<div id="bolsillo"><span>Modo bolsillo: la pantalla sigue encendida en negro.<br>Toca dos veces seguidas para salir.</span></div>
+<div id="audio" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.21.0/dist/livekit-client.umd.min.js"
+        integrity="sha384-/0L8HD1sXzBDqZAU0s9eTwBbWz4KHVXXXT/aIZRsdbLZRm2z8jkLs5VYHJgnHTqj" crossorigin="anonymous"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const estadoEl = $('estado'), detalleEl = $('detalle'), hablarBtn = $('hablar'), bolsilloBtn = $('bolsilloBtn');
+  const LK = window.LivekitClient;
+  let room = null, quiereEstar = false, wakeLock = null, medidor = null, reintentos = 0, ultimoToque = 0;
+
+  const estado = (texto, clase = '', detalle = '') => { estadoEl.textContent = texto; estadoEl.className = clase; detalleEl.textContent = detalle; };
+
+  // El pase llega tras la almohadilla del enlace; se guarda en este móvil y se quita de la barra de direcciones.
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('t') && h.get('u')) {
+    localStorage.setItem('voz_u', h.get('u')); localStorage.setItem('voz_t', h.get('t'));
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+  const url = localStorage.getItem('voz_u'), pase = localStorage.getItem('voz_t');
+
+  const caducidad = () => { try { return JSON.parse(atob(pase.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000; } catch (e) { return 0; } };
+
+  if (!LK) { estado('No se ha podido cargar la página', 'mal', 'Comprueba la conexión y vuelve a abrirla.'); return; }
+  if (!url || !pase) { estado('Falta el pase', 'mal', 'Abre el enlace completo que te dio el sistema: esta dirección sola no basta.'); return; }
+  if (caducidad() && caducidad() < Date.now()) { estado('El pase ha caducado', 'mal', 'Pide un enlace nuevo en cualquier hilo del Mac.'); return; }
+  estado('Listo', '', 'Ponte las gafas y pulsa Hablar.');
+  hablarBtn.disabled = false;
+
+  const linea = (quien, texto, id) => {
+    const caja = $('dialogo');
+    let p = id ? caja.querySelector('[data-id="' + id + '"]') : null;
+    if (!p) { p = document.createElement('p'); if (id) p.dataset.id = id; if (quien === 'yo') p.className = 'yo'; caja.appendChild(p); }
+    p.textContent = (quien === 'yo' ? 'Tú: ' : '') + texto;
+    while (caja.children.length > 30) caja.removeChild(caja.firstChild);
+    caja.scrollTop = caja.scrollHeight;
+  };
+
+  const avisar = attrs => { try { room && room.state === 'connected' && room.localParticipant.setAttributes(attrs).catch(() => {}); } catch (e) {} };
+
+  async function elegirMicro() {
+    const lista = await LK.Room.getLocalDevices('audioinput');
+    const sel = $('micros');
+    sel.innerHTML = '';
+    lista.forEach(d => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || 'Micrófono'; sel.appendChild(o); });
+    sel.hidden = lista.length < 2;
+    const pub = room.localParticipant.getTrackPublication(LK.Track.Source.Microphone);
+    let actual = pub && pub.track ? pub.track.mediaStreamTrack.label : '';
+    // Si hay un micrófono Bluetooth (las gafas) y no es el que está en uso, se cambia a él.
+    const bt = lista.find(d => /bluetooth|rb meta|ray-?ban|headset/i.test(d.label) && !/earpiece|auricular del tel/i.test(d.label));
+    if (bt && !/bluetooth|rb meta|ray-?ban/i.test(actual)) {
+      try { await room.switchActiveDevice('audioinput', bt.deviceId); actual = bt.label; } catch (e) {}
+    }
+    const activo = lista.find(d => d.label === actual);
+    if (activo) sel.value = activo.deviceId;
+    const esGafas = /bluetooth|rb meta|ray-?ban/i.test(actual);
+    $('micro').textContent = (esGafas ? 'Gafas: ' : 'Micrófono: ') + (actual || 'desconocido') + (esGafas ? '' : ' (no parece el de las gafas)');
+    avisar({ mic: actual || 'desconocido', mic_gafas: String(esGafas), micros: lista.map(d => d.label).join(' | ').slice(0, 300) });
+  }
+
+  function medir() {
+    const pub = room.localParticipant.getTrackPublication(LK.Track.Source.Microphone);
+    if (!pub || !pub.track) return;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const an = ctx.createAnalyser(); an.fftSize = 256;
+      ctx.createMediaStreamSource(new MediaStream([pub.track.mediaStreamTrack])).connect(an);
+      const datos = new Uint8Array(an.frequencyBinCount);
+      clearInterval(medidor);
+      medidor = setInterval(() => {
+        an.getByteTimeDomainData(datos);
+        let pico = 0; for (const v of datos) pico = Math.max(pico, Math.abs(v - 128));
+        $('nivel').firstElementChild.style.width = Math.min(100, pico * 2.2) + '%';
+      }, 90);
+    } catch (e) {}
+  }
+
+  const nombresEstado = { listening: ['Te escucho', 'ok'], thinking: ['Pensando…', ''], speaking: ['Hablando…', 'ok'], initializing: ['Entrando…', ''] };
+
+  async function conectar() {
+    estado('Conectando…');
+    hablarBtn.textContent = 'Colgar'; hablarBtn.classList.add('activo');
+    room = new LK.Room({ adaptiveStream: false, dynacast: false, disconnectOnPageLeave: false,
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    room.on(LK.RoomEvent.TrackSubscribed, track => { if (track.kind === 'audio') $('audio').appendChild(track.attach()); });
+    room.on(LK.RoomEvent.TrackUnsubscribed, track => track.detach().forEach(el => el.remove()));
+    room.on(LK.RoomEvent.ParticipantAttributesChanged, (cambios, p) => {
+      if (p.isLocal || !cambios['lk.agent.state']) return;
+      const n = nombresEstado[cambios['lk.agent.state']]; if (n) estado(n[0], n[1]);
+    });
+    room.on(LK.RoomEvent.ParticipantConnected, () => estado('Entrando…'));
+    room.on(LK.RoomEvent.Reconnecting, () => estado('Reconectando…', '', 'Se ha cortado la red un momento.'));
+    room.on(LK.RoomEvent.Reconnected, () => estado('Te escucho', 'ok'));
+    room.on(LK.RoomEvent.MediaDevicesChanged, () => elegirMicro().catch(() => {}));
+    room.on(LK.RoomEvent.Disconnected, () => {
+      clearInterval(medidor); $('nivel').firstElementChild.style.width = '0';
+      if (quiereEstar && reintentos < 5) { reintentos++; estado('Reconectando…'); setTimeout(() => quiereEstar && conectar().catch(fallo), 1800); }
+      else colgado('Conversación terminada', 'Pulsa Hablar para empezar otra.');
+    });
+    room.registerTextStreamHandler('lk.transcription', async (lector, quien) => {
+      const info = lector.info || {}, attrs = info.attributes || {};
+      const id = attrs['lk.segment_id'] || info.id;
+      let texto = '';
+      for await (const trozo of lector) { texto += trozo; linea(quien.identity === room.localParticipant.identity ? 'yo' : 'voz', texto, id); }
+    });
+    await room.connect(url, pase);
+    await room.startAudio();
+    // ?prueba=texto: sin micrófono, para comprobar la página desde un ordenador (window.__enviar('hola')).
+    const soloTexto = new URLSearchParams(location.search).get('prueba') === 'texto';
+    window.__enviar = t => room.localParticipant.sendText(t, { topic: 'lk.chat' });
+    try { if (!soloTexto) await room.localParticipant.setMicrophoneEnabled(true); }
+    catch (e) { quiereEstar = false; await room.disconnect(); colgado('Sin permiso de micrófono', 'Dale permiso de micrófono a esta página en el navegador y vuelve a pulsar Hablar.', true); return; }
+    reintentos = 0;
+    bolsilloBtn.disabled = false;
+    estado('Entrando…', '', 'En unos segundos oirás «Te escucho».');
+    await elegirMicro().catch(() => {});
+    medir();
+    avisar({ pantalla: document.visibilityState, navegador: navigator.userAgent.slice(0, 160) });
+  }
+
+  function colgado(titulo, detalle, mal) {
+    hablarBtn.textContent = 'Hablar'; hablarBtn.classList.remove('activo'); bolsilloBtn.disabled = true;
+    estado(titulo, mal ? 'mal' : '', detalle); salirBolsillo();
+  }
+  const fallo = e => { quiereEstar = false; colgado('No he podido conectar', String(e && e.message || e).slice(0, 140), true); };
+
+  hablarBtn.addEventListener('click', () => {
+    if (quiereEstar) { quiereEstar = false; room && room.disconnect(); return; }
+    quiereEstar = true; reintentos = 0; conectar().catch(fallo);
+  });
+  $('micros').addEventListener('change', async e => { try { await room.switchActiveDevice('audioinput', e.target.value); await elegirMicro(); medir(); } catch (err) {} });
+
+  // Modo bolsillo: pantalla en negro que no se apaga y no responde a roces.
+  async function entrarBolsillo() {
+    $('bolsillo').classList.add('visto');
+    try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+    avisar({ bolsillo: 'si' });
+  }
+  function salirBolsillo() {
+    $('bolsillo').classList.remove('visto');
+    try { wakeLock && wakeLock.release(); } catch (e) {} wakeLock = null;
+    avisar({ bolsillo: 'no' });
+  }
+  bolsilloBtn.addEventListener('click', entrarBolsillo);
+  $('bolsillo').addEventListener('pointerdown', e => {
+    e.preventDefault();
+    const t = Date.now(); if (t - ultimoToque < 450) salirBolsillo(); ultimoToque = t;
+  });
+  document.addEventListener('visibilitychange', async () => {
+    avisar({ pantalla: document.visibilityState });
+    if (document.visibilityState === 'visible' && $('bolsillo').classList.contains('visto')) {
+      try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+    }
+  });
+})();
+</script>
+</body>
+</html>
